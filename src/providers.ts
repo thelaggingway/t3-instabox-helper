@@ -24,7 +24,7 @@ export const DEFAULT_PROVIDERS: Provider[] = [
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** Never forwarded to a box: the hub's own credentials. */
-const HUB_ONLY = new Set(["INSTABOX_API_KEY", "INSTABOX_API_KEY_WYRD1", "T3IH_INSTABOX_API_KEY"]);
+const isHubOnly = (key: string) => key === "INSTABOX_API_KEY" || key === "T3IH_INSTABOX_API_KEY" || key.startsWith("INSTABOX_API_KEY_");
 
 /** Parse and check a providers list from config.json. Missing: the defaults. */
 export function parseProviders(v: unknown): Provider[] {
@@ -83,7 +83,7 @@ export type ClaudeVia = "none" | string;
 export function buildAgentEnv(secrets: Record<string, string>, providers: Provider[], claudeVia: ClaudeVia, opencodeConfigPath: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(secrets)) {
-    if (HUB_ONLY.has(k) || !ENV_NAME.test(k)) continue;
+    if (isHubOnly(k) || !ENV_NAME.test(k)) continue;
     env[k] = v;
   }
   env.OPENCODE_CONFIG = opencodeConfigPath;

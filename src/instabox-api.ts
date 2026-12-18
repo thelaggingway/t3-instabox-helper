@@ -1,5 +1,5 @@
 // Minimal InstaBox REST client (https://api.instabox.sh/v1/openapi.json), adapted
-// from WyrdWerk/bb-plugin-instabox. Only the calls this helper needs. The API key
+// from thelaggingway/bb-plugin-instabox. Only the calls this helper needs. The API key
 // goes in X-API-Key and is never logged.
 
 export const DEFAULT_API_URL = "https://api.instabox.sh";

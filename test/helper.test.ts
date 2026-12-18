@@ -23,10 +23,10 @@ test("rendered EnvironmentFile escapes quotes and refuses newline injection", ()
 });
 
 test("agent env: hub's InstaBox keys never reach a box; claudeVia sets Anthropic endpoint", () => {
-  const secrets = { INSTABOX_API_KEY: "ibk_hub", INSTABOX_API_KEY_WYRD1: "ibk_hub2", MINIMAX_API_KEY: KEY };
+  const secrets = { INSTABOX_API_KEY: "ibk_hub", INSTABOX_API_KEY_ALT: "ibk_hub2", MINIMAX_API_KEY: KEY };
   const env = buildAgentEnv(secrets, DEFAULT_PROVIDERS, "minimax", "/oc.json");
   assert.equal(env.INSTABOX_API_KEY, undefined);
-  assert.equal(env.INSTABOX_API_KEY_WYRD1, undefined);
+  assert.equal(env.INSTABOX_API_KEY_ALT, undefined);
   assert.equal(env.ANTHROPIC_BASE_URL, "https://api.minimax.io/anthropic");
   assert.equal(env.ANTHROPIC_AUTH_TOKEN, KEY);
   assert.equal(env.OPENCODE_CONFIG, "/oc.json");
