@@ -1,19 +1,73 @@
-# t3-instabox-helper (experimental)
+# t3-instabox-helper
 
-> **Status: experimental, v0.1.0.** The InstaBox side, the hub tunnel and the
-> pairing exchange passed a live test on 2026-10-28. Wake on use passed live too. The tailnet leg
-> (`tailscale serve` on a real hub, phone pairing) is tested on the hub
-> separately; see [Live test status](#live-test-status).
+Use [InstaBox](https://instabox.sh) cloud machines ("boxes") as remote environments in
+[T3 Code](https://github.com/pingdotgg/t3code). `t3ih` is a small CLI plus a supervisor that
+runs on an always-on Linux machine of yours (the **hub**) and gives each box a private HTTPS
+address on your tailnet.
 
-`t3ih` lets [T3 Code](https://github.com/pingdotgg/t3code) use
-[InstaBox](https://instabox.sh) machines ("boxes") as remote environments,
-with an always-on Linux **hub** in the middle. Boxes do not run Tailscale and
-have no inbound ports. Every client (web, desktop, phone) reaches a box only
-through the hub, over the hub's tailnet.
+> **Status: experimental, v0.1.0.** Not on npm; run it from a clone. The InstaBox side, hub
+> tunnel, pairing exchange and wake on use passed live tests on 2026-10-28, with T3 Code 0.1.2
+> and 0.1.3. The tailnet leg (`tailscale serve` on a real hub, phone pairing) has no published
+> result yet; see [Live test status](#live-test-status). Independent project, MIT licensed.
 
-It works like [bb-plugin-instabox](https://github.com/WyrdWerk/bb-plugin-instabox),
-but T3 Code has no machine-provider plugins. So this is a small CLI plus a
-supervisor on the hub, not a plugin.
+- **Boxes stay private.** They do not run Tailscale and have no inbound ports. Web, desktop
+  and phone clients reach a box only through the hub, over your tailnet.
+- **Wake on use.** A paused box wakes when a client connects, not when one only checks the route.
+- **Keys stay off disk on the box.** Provider keys live on the hub and in a root-only tmpfs
+  file on each box. Agents on a box can still read and use them.
+
+It works like [bb-plugin-instabox](https://github.com/thelaggingway/bb-plugin-instabox), which
+does this for bb. T3 Code has no machine-provider plugins, so this is a CLI and a supervisor.
+
+**Contents:** [Quick start](#quick-start) · [Commands](#commands) ·
+[Architecture](#architecture) · [Two modes](#two-modes) · [Setup](#setup) ·
+[Agent credentials](#agent-credentials) · [Base snapshot](#a-login-free-base-snapshot) ·
+[Wake on use](#wake-on-use) · [Tests](#tests) · [Live tests](#live-test-status) ·
+[Known limits](#known-limits)
+
+## Quick start
+
+You need an InstaBox API key and a Linux hub on your tailnet with Node ≥ 22.18, `ssh` and
+`tailscale`. [Setup](#setup) has the full requirements and explains each step.
+
+The default `t3` template needs a **paid InstaBox plan**. On the free plan, set
+`"template": "agent-browser"` in `config.json`; setup then installs T3 Code on the box
+([how](#boxes-without-t3-what-setup-needs)). That combination has not been tested.
+
+```bash
+git clone https://github.com/thelaggingway/t3-instabox-helper ~/t3-instabox-helper
+cd ~/t3-instabox-helper
+mkdir -p ~/.local/bin && ln -s "$PWD/bin/t3ih" ~/.local/bin/t3ih
+
+mkdir -p ~/.config/t3-instabox-helper
+install -m 600 /dev/null ~/.config/t3-instabox-helper/secrets.env
+"${EDITOR:-nano}" ~/.config/t3-instabox-helper/secrets.env    # add INSTABOX_API_KEY=ibk_…
+
+t3ih create box1    # billed by InstaBox under your plan
+t3ih watch          # leave running; use a second terminal for the next command
+t3ih pair box1      # prints a one-time link; open it on a device on your tailnet
+```
+
+`t3ih delete box1 --yes` removes the box, its disk and its route. To keep the supervisor
+running, [install it as a service](#3-run-the-supervisor).
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `t3ih create <name> [--snapshot <id>]` | Create a box, set it up, and assign its ports and route |
+| `t3ih adopt <name\|id>` | Manage an existing box |
+| `t3ih list` | Boxes, their state and hub routes |
+| `t3ih setup <name>` | Push the loopback-only config and agent keys again (after editing `secrets.env` or `config.json`) |
+| `t3ih pair <name> [--ttl 10m]` | Print a one-time pairing link; resumes or starts the box if needed |
+| `t3ih resume <name>` | Resume a paused box or start a stopped one |
+| `t3ih wake <name>` | Wake an idle-paused box only; never undoes a manual pause |
+| `t3ih suspend <name>` / `stop <name>` | Pause (keeps memory) or shut down |
+| `t3ih delete <name> --yes` | Delete the box, its disk and its route |
+| `t3ih login <name> <codex\|claude> [--console]` | Start that CLI's own login on the box |
+| `t3ih login-code` / `login-status` / `login-cancel <name> <agent>` | Continue, check or cancel a login |
+| `t3ih install-agents <name>` | Install Pi and OpenCode, for a base snapshot |
+| `t3ih watch` | The supervisor: tunnels, routes and wake on use |
 
 ## Architecture
 
@@ -101,7 +155,7 @@ phone → https://<hub>.<tailnet>.ts.net:<servePort>/   (tailscale serve, tailne
 ### Hub-only mode (documented alternative, not implemented)
 
 Your devices pair only with the hub's own T3. The hub links to each box over
-the same tunnel with T3's **Linked environments** beta (peer links), and agents
+the same tunnel with T3's **Linked environments** (peer links), and agents
 on the hub start and follow threads on the boxes.
 
 ```text
@@ -111,16 +165,17 @@ phone → hub's T3 (one environment) → hub agent → peer link
 
 What it needs:
 
-- `linkedEnvironmentsEnabled` (**Settings → Labs**) on the hub and on every
-  box. On a headless box this has to be set some other way; not worked out.
+- An up-to-date T3 Code on the hub and every box. Older versions also need
+  **Settings → Labs → Linked environments**, or on a headless box
+  `"linkedEnvironmentsEnabled": true` in `userdata/settings.json`.
 - One link per box, made on the hub with a pairing code minted on the box:
   `t3 environment link http://127.0.0.1:<localPort> --pairing-code <token>
   --access <read-only|approval-required|auto-accept-edits|auto|full-access>`.
   The token is the `#token=` part of a `t3ih pair` link (made with
   `tailscaleServe: false`, so no tailnet route is needed). `t3 environment` is
-  on T3 Code's main branch but **not in stable 0.1.3's CLI**; until it ships,
-  link from the hub's **Settings → Connections → Linked environments**.
-- Re-linking every 30 days (links expire).
+  in stable T3 Code 0.1.16 but **not in 0.1.3**, the version tested here. You can
+  also link from the hub's **Settings → Environments → Linked environments**.
+- Re-linking after 30 days without use (links expire).
 - `t3ih watch` still runs: it keeps the tunnel and wake proxy that the link
   uses. No `tailscale serve` route per box.
 
@@ -131,7 +186,8 @@ It uses `delegate_task` (or the thread tools with the box as
 
 Trade-offs:
 
-- **Beta dependency.** Peer links are behind a Labs flag and may change.
+- **Version dependency.** Peer links need a recent T3 Code on both sides, and this
+  helper has not been tested with them.
 - **Through the hub's agent.** You work through a hub thread, not in the
   box's thread directly: no box terminal, files or browser tabs on your
   devices, and the hub agent's mode caps what the box agent may do. Below
@@ -146,16 +202,15 @@ Trade-offs:
 - **Fewer pairings.** One pairing per device (the hub) instead of one per box
   per device, and no tailnet port per box.
 
-Why per-machine is the default today: it uses only stable T3 features, gives
-direct access to each box's threads and tools, and is the mode this helper
-implements and tested live. Hub-only needs a beta on every box, a CLI command
-not yet in a stable release, and an agent in the middle of every action.
+Why per-machine is the default: it gives direct access to each box's threads and
+tools, and is the mode this helper implements and tested live. Hub-only needs a
+recent T3 Code on every box and puts an agent in the middle of every action.
 
 | | Per-machine (default) | Hub-only (not built) |
 |---|---|---|
 | Status | Implemented, live-tested | Documented only |
-| T3 features | Stable (pairing) | Linked environments beta, `t3 environment` (not in 0.1.3) |
-| Pairing | Once per box per device | Once per device (hub) + one link per box on the hub, renewed every 30 days |
+| T3 features | Pairing | Linked environments, `t3 environment` (not in 0.1.3) |
+| Pairing | Once per box per device | Once per device (hub) + one link per box on the hub, which expires after 30 days unused |
 | Tailnet ports | One per box | None per box |
 | How you work | Directly in the box's threads, terminal, files | Through a hub agent that delegates to the box |
 | Box wakes when | Any device opens a session to it | The hub forwards a call to it |
@@ -182,9 +237,10 @@ user that runs `t3ih` must be allowed to run `tailscale serve`; if not, run
 `sudo tailscale set --operator=$USER` once.
 
 ```bash
-git clone https://github.com/WyrdWerk/t3-instabox-helper ~/t3-instabox-helper
-cd ~/t3-instabox-helper && npm ci && npm test
-ln -s "$PWD/bin/t3ih" ~/.local/bin/t3ih
+git clone https://github.com/thelaggingway/t3-instabox-helper ~/t3-instabox-helper
+cd ~/t3-instabox-helper
+npm ci && npm test    # optional: t3ih itself needs no packages
+mkdir -p ~/.local/bin && ln -s "$PWD/bin/t3ih" ~/.local/bin/t3ih
 ```
 
 ### 2. Keys and config
@@ -192,15 +248,20 @@ ln -s "$PWD/bin/t3ih" ~/.local/bin/t3ih
 Everything lives in `$T3IH_HOME`, default `~/.config/t3-instabox-helper/`:
 
 ```bash
-mkdir -p ~/.config/t3-instabox-helper && cd ~/.config/t3-instabox-helper
-umask 077; cat > secrets.env    # then chmod 600; t3ih refuses a readable file
+mkdir -p ~/.config/t3-instabox-helper
+install -m 600 /dev/null ~/.config/t3-instabox-helper/secrets.env    # t3ih refuses a file others can read
+"${EDITOR:-nano}" ~/.config/t3-instabox-helper/secrets.env
+```
+
+```ini
+# required
 INSTABOX_API_KEY=ibk_...
+# optional: providers for OpenCode, Pi and Claude Code
 ZAI_API_KEY=...
 ZRO_API_KEY=...
 CORALBRICKS_API_KEY=...
 NEURALWATT_API_KEY=...
 MINIMAX_API_KEY=...
-^D
 ```
 
 The InstaBox key is chosen in this order: `T3IH_INSTABOX_API_KEY` in the
@@ -209,14 +270,15 @@ environment (a variable only this helper reads), then `INSTABOX_API_KEY` in
 `secrets.env` has none. A shell-wide `INSTABOX_API_KEY` that differs from the
 chosen key is ignored, with a warning on stderr, so another account's key in
 your shell can't silently redirect `t3ih`. Every other entry in `secrets.env` is passed to the T3 server on
-every box, except the InstaBox keys, which never leave the hub. Leave out
+**every box**, so put only keys there that agents may use. The InstaBox key never leaves
+the hub. Leave out
 providers you don't use.
 
 `config.json` holds optional, non-secret settings:
 
 | Key | Default | Notes |
 |---|---|---|
-| `template` | `t3` | InstaBox template with T3 Code, Claude Code and Codex |
+| `template` | `t3` | InstaBox template with T3 Code, Claude Code and Codex. Not available on the free plan |
 | `snapshotId` | none | Create boxes from a login-free base snapshot instead (below) |
 | `vcpus`, `memMiB` | template default (4/8192) | One of the account's `allowedSpecs` |
 | `autoSuspendAfterSeconds` | 1800 | InstaBox snaps it to 300-1800 |
@@ -233,8 +295,10 @@ providers you don't use.
 ### 3. Run the supervisor
 
 ```bash
-cp contrib/t3ih-watch.service ~/.config/systemd/user/   # adjust the path in ExecStart
+mkdir -p ~/.config/systemd/user
+cp contrib/t3ih-watch.service ~/.config/systemd/user/   # adjust ExecStart if your clone is elsewhere
 systemctl --user daemon-reload && systemctl --user enable --now t3ih-watch
+sudo loginctl enable-linger "$(id -un)"   # keep it running after you log out
 journalctl --user -u t3ih-watch -f
 ```
 
@@ -244,7 +308,7 @@ journalctl --user -u t3ih-watch -f
 t3ih create box1             # t3 template (or --snapshot <id>); set up, port and route assigned
 t3ih list                    # state, tunnel, hub/tailnet ports
 t3ih pair box1               # prints a one-time https://<hub>.<tailnet>.ts.net:8301/pair#token=… link
-t3ih resume box1             # after an idle pause; the watcher reopens the tunnel
+t3ih resume box1             # only needed with wakeOnUse off; the watcher reopens the tunnel
 t3ih delete box1 --yes       # VM, route, certificate files and state
 t3ih adopt <name|id>         # manage a box created elsewhere from the t3 template
 ```
@@ -258,7 +322,8 @@ threads across them.
 
 ### API keys (default)
 
-At setup, and again whenever a box comes back from a pause or stop, `t3ih`:
+At setup, when `t3ih watch` first sees a box, and when a box comes back from a stop
+(not from a pause, which keeps the tmpfs file), `t3ih`:
 
 1. writes the key env to `/run/t3-instabox-helper/agent.env` on the box
    (tmpfs, `root:root 0600`, delivered over exec **stdin**). The T3 unit loads
@@ -322,9 +387,16 @@ t3ih install-agents t3-base-build     # Pi (npm, /usr/local) and OpenCode (/usr/
 # do NOT pair, log in, or create projects on it
 ```
 
-Then snapshot it through the InstaBox API. Stop it first for a clean copy:
-`POST /v1/machines/{id}/stop`, then `POST /v1/machines/{id}/snapshots` with
-`{"name":"t3-base-v1"}`. Set `snapshotId` in `config.json` and run
+Then stop it for a clean copy and snapshot it, with the
+[`instabox` CLI](https://instabox.sh/docs) signed in to the same account:
+
+```bash
+t3ih stop t3-base-build
+instabox snapshot save t3-base-build --name t3-base-v1
+```
+
+Or use the API: `POST /v1/machines/{id}/snapshots` with `{"name":"t3-base-v1"}`. Set
+`snapshotId` in `config.json` to the snapshot's `sn_…` id and run
 `t3ih delete t3-base-build --yes`. The snapshot contains the build box's
 `~/.t3-instabox` data: no logins or keys, but its T3 database. New boxes get a
 different `/etc/machine-id`, so T3 starts a new data directory and a new
@@ -370,7 +442,7 @@ first request head:
   be ready, re-run setup if it was stopped, open the tunnel, then pipe the
   buffered request through. If waking fails, the client gets a 503 and retries.
 
-**Measured cost** (live, 2 vCPU box, hub in an Amp orb):
+**Measured cost** (live, 2 vCPU box, hub in a cloud VM):
 
 | From | First request answered | Then |
 |---|---|---|
@@ -428,7 +500,7 @@ Recommended order: 1, then 3 if poll latency matters, then 2.
 
 ## Tests
 
-`npm test` covers, offline: the secrets file parser and the
+`npm test` runs offline, with no InstaBox account. It covers: the secrets file parser and the
 EnvironmentFile writer (quote escaping, newline injection refused); that
 InstaBox keys never reach a box; that OpenCode and Pi configs name env vars
 and never contain key values; model list fetches with the key in a header only;
@@ -451,8 +523,8 @@ a failed wake answers 503 instead of hanging.
 ## Live test status
 
 On 2026-10-28: one InstaBox Pro machine from the `t3` template (2 vCPU,
-5-minute idle pause), with this orb as the hub, `tailscaleServe: false`
-(the orb is not on the tailnet), and T3 Code 0.1.2 on the box. The machine was
+5-minute idle pause), with a cloud VM as the hub, `tailscaleServe: false`
+(the VM was not on a tailnet), and T3 Code 0.1.2 on the box. The machine was
 deleted afterwards.
 
 | Path | Result |
@@ -474,7 +546,7 @@ deleted afterwards.
 | Box without T3 or `t3-instabox.service` (template unit and `t3` binary removed): setup installed T3 0.1.3 and the base unit, loopback only, in ~7 s | Passed |
 | Hub key left at mode 644 with its directory at 755 (as default ACLs did on the hub) → fixed to 600/700 and the tunnel opened | Passed |
 | Different `INSTABOX_API_KEY` in the shell → ignored with a warning; the `secrets.env` key was used | Passed |
-| `tailscale serve` route on a real hub, pairing from a phone over the tailnet | Run on the hub by Yash (separate report) |
+| `tailscale serve` route on a real hub, pairing from a phone over the tailnet | No result published here; steps below |
 | Completing a Codex or Claude subscription login; `install-agents` and a base snapshot; OpenCode/Pi threads | Not tested |
 
 ### Steps for the hub test
@@ -508,3 +580,7 @@ t3ih delete t3ih-hub-test --yes           # route removed: tailscale serve statu
   `t3 auth session list|revoke --base-dir ~/.t3-instabox/$(cat /etc/machine-id)`.
 - Never commit `secrets.env`, `state.json`, pairing links, tailnet names or
   machine and snapshot IDs; `.gitignore` covers the first two.
+
+## License
+
+[MIT](LICENSE)
